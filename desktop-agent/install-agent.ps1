@@ -38,6 +38,9 @@ $config = [ordered]@{
   dialog_timeout_seconds = 60
   fax_server = ""
   poll_seconds = 5
+  max_poll_seconds = 60
+  quiet_start_hour = 0
+  quiet_end_hour = 7
 }
 $config | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $configDir "config.json") -Encoding UTF8
 

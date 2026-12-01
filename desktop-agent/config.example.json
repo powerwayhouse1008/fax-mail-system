@@ -8,5 +8,8 @@
   "recipient_window": ".*相手先の選択.*",
   "dialog_timeout_seconds": 60,
   "fax_server": "",
-  "poll_seconds": 5
+  "poll_seconds": 5,
+  "max_poll_seconds": 60,
+  "quiet_start_hour": 0,
+  "quiet_end_hour": 7
 }

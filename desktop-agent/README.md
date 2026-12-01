@@ -19,3 +19,11 @@ Automated installation after building:
 ```
 
 Each PC uses a distinct `agent_id`; select that ID in the web app. Treat `agent_key` as a password. Use HTTPS for `server_url`.
+
+## Polling and quiet hours
+
+Every poll is one Vercel function invocation, so the agent backs off while the queue is empty:
+
+- `poll_seconds` (default `5`): interval right after a job was received.
+- `max_poll_seconds` (default `60`): longest interval while idle; the wait doubles up to this value.
+- `quiet_start_hour` / `quiet_end_hour` (default `0` / `7`): nightly pause in the PC's local time. The agent neither polls nor sends faxes from 00:00 to 07:00; jobs queued at night stay pending and are sent after 07:00. Set both to the same value to disable.

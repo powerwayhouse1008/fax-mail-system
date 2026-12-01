@@ -117,13 +117,51 @@ def send_sharp_pcfax(job, config):
     preview.wait_not("visible", timeout=timeout)
 
 
+def seconds_until_quiet_end(config, now=None):
+    """Return seconds left in the nightly quiet window (local PC time), or 0."""
+    start = int(config.get("quiet_start_hour", 0)) % 24
+    end = int(config.get("quiet_end_hour", 7)) % 24
+    if start == end:
+        return 0
+    now = now or time.localtime()
+    minute_of_day = now.tm_hour * 60 + now.tm_min
+    start_min, end_min = start * 60, end * 60
+    in_quiet = (start_min <= minute_of_day < end_min) if start < end else (minute_of_day >= start_min or minute_of_day < end_min)
+    if not in_quiet:
+        return 0
+    remaining = (end_min - minute_of_day) % (24 * 60)
+    return remaining * 60 - now.tm_sec
+
+
 def run():
     with open(CONFIG_PATH, encoding="utf-8") as file:
         config = json.load(file)
     log(f"Fax Mail Agent started: {config['agent_id']} / {config['mode']}")
+    # Adaptive polling: every poll is one Vercel function invocation, so poll
+    # fast only right after a job and back off while the queue is empty.
+    min_wait = max(5, int(config.get("poll_seconds", 5)))
+    max_wait = max(min_wait, int(config.get("max_poll_seconds", 60)))
+    wait = min_wait
+    sleeping = False
     while True:
+        # Nightly quiet hours: no polling and no faxing. Jobs queued during the
+        # night stay pending and are sent when the window ends.
+        quiet = seconds_until_quiet_end(config)
+        if quiet > 0:
+            if not sleeping:
+                log(f"Quiet hours: paused until {int(config.get('quiet_end_hour', 7)):02d}:00")
+                sleeping = True
+            # Sleep in short chunks so a PC suspend/resume or clock change
+            # cannot make the agent oversleep past the end of the window.
+            time.sleep(min(quiet, 600))
+            wait = min_wait
+            continue
+        if sleeping:
+            log("Quiet hours ended: resuming")
+            sleeping = False
         try:
             result = request(config)
+            wait = min_wait if result else min(max_wait, wait * 2)
             if result:
                 job = result["job"]
                 try:
@@ -136,7 +174,8 @@ def run():
                     log("Failed", job["id"], error)
         except Exception as error:
             log("Poll error:", error)
-        time.sleep(config.get("poll_seconds", 5))
+            wait = max_wait
+        time.sleep(wait)
 
 
 if __name__ == "__main__":
