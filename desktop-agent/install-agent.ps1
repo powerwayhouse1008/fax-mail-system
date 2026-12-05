@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)][string]$ServerUrl,
   [Parameter(Mandatory = $true)][string]$AgentKey,
   [string]$AgentId = "office-pc",
@@ -44,7 +44,8 @@ $config = [ordered]@{
   quiet_start_hour = 0
   quiet_end_hour = 7
 }
-$config | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $configDir "config.json") -Encoding UTF8
+# Python's json.load rejects a BOM, and Windows PowerShell's -Encoding UTF8 adds one.
+[IO.File]::WriteAllText((Join-Path $configDir "config.json"), ($config | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
 
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 New-ItemProperty -Path $runKey -Name "FaxMailAgent" -Value ('"' + $installedExe + '"') -PropertyType String -Force | Out-Null
