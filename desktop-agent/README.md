@@ -10,7 +10,7 @@ This agent lets the web application queue a fax for a Windows PC. It supports:
 1. Apply `supabase/schema.sql` and set the same strong `DESKTOP_FAX_AGENT_KEY` on the web server and agent.
 2. Run `build.bat` on Windows.
 3. Create `%APPDATA%\FaxMailAgent\config.json` from `config.example.json`. Printer names must exactly match **Settings > Printers & scanners** (for example `SHARP MX-2661 FAX`).
-4. Run `dist\FaxMailAgent.exe`. Register it as a logon scheduled task so it always receives jobs while the SHARP dialog can be automated.
+4. Run `dist\FaxMailAgent\FaxMailAgent.exe` (keep the `_internal` folder next to it). Register it as a logon scheduled task so it always receives jobs while the SHARP dialog can be automated.
 
 Automated installation after building:
 

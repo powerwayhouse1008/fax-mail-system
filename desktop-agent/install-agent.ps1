@@ -8,8 +8,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 if (-not $ServerUrl.StartsWith("https://")) { throw "ServerUrl must use HTTPS." }
-$sourceExe = Join-Path $PSScriptRoot "dist\FaxMailAgent.exe"
-if (-not (Test-Path -LiteralPath $sourceExe)) { throw "Build desktop-agent\dist\FaxMailAgent.exe first." }
+$sourceDir = Join-Path $PSScriptRoot "dist\FaxMailAgent"
+if (-not (Test-Path -LiteralPath (Join-Path $sourceDir "FaxMailAgent.exe"))) { throw "Run build.bat first (dist\FaxMailAgent\FaxMailAgent.exe)." }
 
 $installDir = Join-Path $env:LOCALAPPDATA "FaxMailAgent"
 $configDir = Join-Path $env:APPDATA "FaxMailAgent"
@@ -17,7 +17,9 @@ New-Item -ItemType Directory -Force -Path $installDir, $configDir | Out-Null
 $installedExe = Join-Path $installDir "FaxMailAgent.exe"
 Get-Process FaxMailAgent -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
-Copy-Item -LiteralPath $sourceExe -Destination $installedExe -Force
+$internalDir = Join-Path $installDir "_internal"
+if (Test-Path -LiteralPath $internalDir) { Remove-Item -LiteralPath $internalDir -Recurse -Force }
+Copy-Item -Path (Join-Path $sourceDir "*") -Destination $installDir -Recurse -Force
 
 $sumatraCandidates = @(
   (Join-Path $env:LOCALAPPDATA "SumatraPDF\SumatraPDF.exe"),
