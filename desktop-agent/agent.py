@@ -81,6 +81,29 @@ def send_windows_fax(job, config):
     server.Disconnect()
 
 
+def click_when_enabled(button, timeout):
+    """Click a wizard button once it is enabled.
+
+    The SHARP dialogs keep buttons disabled while they render (e.g. the
+    プレビュー page draws the fax image first); clicking too early raises
+    UIA_E_ELEMENTNOTENABLED (0x80040200 / -2147220992).
+    """
+    deadline = time.time() + timeout
+    last_error = None
+    while time.time() < deadline:
+        try:
+            button.wait("visible enabled", timeout=max(1, deadline - time.time()))
+            try:
+                button.click()
+            except Exception:
+                button.click_input()
+            return
+        except Exception as error:
+            last_error = error
+            time.sleep(1)
+    raise RuntimeError(f"Button not clickable within {timeout}s: {last_error}")
+
+
 def send_sharp_pcfax(job, config):
     """Print one PDF and fill the SHARP PC-Fax recipient dialog."""
     from pywinauto import Desktop
@@ -98,22 +121,22 @@ def send_sharp_pcfax(job, config):
     recipient.wait("visible", timeout=timeout)
     recipient.child_window(title="Fax番号(F):", control_type="RadioButton").click()
     recipient.child_window(control_type="Edit", found_index=1).set_edit_text(job["fax_number"])
-    recipient.child_window(title="追加(A)", control_type="Button").click()
-    recipient.child_window(title="次へ(N) >", control_type="Button").click()
+    click_when_enabled(recipient.child_window(title="追加(A)", control_type="Button"), timeout)
+    click_when_enabled(recipient.child_window(title="次へ(N) >", control_type="Button"), timeout)
 
     cover = desktop.window(title="送付状の選択")
     cover.wait("visible", timeout=timeout)
-    cover.child_window(title="次へ(N) >", control_type="Button").click()
+    click_when_enabled(cover.child_window(title="次へ(N) >", control_type="Button"), timeout)
 
     settings = desktop.window(title="ジョブの設定")
     settings.wait("visible", timeout=timeout)
     short_id = str(job.get("id") or "job").replace("-", "")[:8]
     settings.child_window(title="ジョブ名(J)", control_type="Edit").set_edit_text(f"fax-{short_id}.pdf")
-    settings.child_window(title="次へ(N) >", control_type="Button").click()
+    click_when_enabled(settings.child_window(title="次へ(N) >", control_type="Button"), timeout)
 
     preview = desktop.window(title="プレビュー")
     preview.wait("visible", timeout=timeout)
-    preview.child_window(title="完了", control_type="Button").click()
+    click_when_enabled(preview.child_window(title="完了", control_type="Button"), timeout)
     preview.wait_not("visible", timeout=timeout)
 
 
