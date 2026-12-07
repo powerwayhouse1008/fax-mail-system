@@ -44,7 +44,18 @@ def request(config, method="GET", payload=None):
         if error.code == 204:
             return None
         detail = error.read(500).decode("utf-8", "replace").replace("\r", " ").replace("\n", " ")
-        raise RuntimeError(f"Server returned HTTP {error.code}: {detail}") from error
+        raise ServerError(error.code, detail) from error
+
+
+class ServerError(RuntimeError):
+    def __init__(self, code, detail):
+        super().__init__(f"Server returned HTTP {code}: {detail}")
+        self.code = code
+        # Vercel appends a per-request id (e.g. "kix1::abcde-123..."); drop it
+        # so repeated identical failures can be recognised and logged once.
+        self.summary = f"HTTP {code}: " + " ".join(
+            part for part in detail.split() if "::" not in part
+        )
 
 
 def materialize(job):
@@ -164,8 +175,12 @@ def run():
     # fast only right after a job and back off while the queue is empty.
     min_wait = max(5, int(config.get("poll_seconds", 5)))
     max_wait = max(min_wait, int(config.get("max_poll_seconds", 60)))
+    # When the deployment is disabled/unpaid (402) or blocked (403/404), every
+    # retry is wasted, so wait much longer and log the same error only once.
+    disabled_wait = max(max_wait, int(config.get("disabled_poll_seconds", 900)))
     wait = min_wait
     sleeping = False
+    last_error = None
     while True:
         # Nightly quiet hours: no polling and no faxing. Jobs queued during the
         # night stay pending and are sent when the window ends.
@@ -184,6 +199,9 @@ def run():
             sleeping = False
         try:
             result = request(config)
+            if last_error:
+                log("Server reachable again")
+                last_error = None
             wait = min_wait if result else min(max_wait, wait * 2)
             if result:
                 job = result["job"]
@@ -196,8 +214,18 @@ def run():
                     request(config, "PATCH", {"id": job["id"], "status": "failed", "error": str(error)})
                     log("Failed", job["id"], error)
         except Exception as error:
-            log("Poll error:", error)
-            wait = max_wait
+            summary = getattr(error, "summary", str(error))
+            if getattr(error, "code", None) in (402, 403, 404):
+                wait = disabled_wait
+                if summary != last_error:
+                    log("Poll error:", error)
+                    log(f"Server unavailable; retrying every {disabled_wait // 60} min "
+                        "(check the Vercel project/billing)")
+            else:
+                wait = max_wait
+                if summary != last_error:
+                    log("Poll error:", error)
+            last_error = summary
         time.sleep(wait)
 
 
