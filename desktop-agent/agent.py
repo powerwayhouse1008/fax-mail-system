@@ -28,7 +28,53 @@ def log(*items):
         output.write(line + "\n")
 
 
+def uses_supabase(config):
+    return bool(config.get("supabase_url") and config.get("supabase_anon_key"))
+
+
+def supabase_rpc(config, function, params):
+    """Call a Supabase RPC directly, so polling never touches Vercel."""
+    url = config["supabase_url"].rstrip("/") + "/rest/v1/rpc/" + function
+    key = config["supabase_anon_key"]
+    req = urllib.request.Request(url, data=json.dumps(params).encode(), method="POST", headers={
+        "apikey": key,
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            body = response.read()
+            return json.loads(body) if body.strip() else None
+    except urllib.error.HTTPError as error:
+        detail = error.read(500).decode("utf-8", "replace").replace("\r", " ").replace("\n", " ")
+        raise ServerError(error.code, detail) from error
+
+
+def fetch_job(config):
+    if uses_supabase(config):
+        rows = supabase_rpc(config, "desktop_fax_claim_job", {
+            "p_agent_key": config["agent_key"], "p_agent_id": config["agent_id"],
+        })
+        return rows[0] if rows else None
+    result = request(config)
+    return result["job"] if result else None
+
+
+def report_job(config, job_id, status, error=None):
+    if uses_supabase(config):
+        supabase_rpc(config, "desktop_fax_complete_job", {
+            "p_agent_key": config["agent_key"], "p_job_id": job_id,
+            "p_status": status, "p_error": error,
+        })
+        return
+    payload = {"id": job_id, "status": status}
+    if error is not None:
+        payload["error"] = error
+    request(config, "PATCH", payload)
+
+
 def request(config, method="GET", payload=None):
+    """Legacy path through the Vercel API (used when Supabase is not configured)."""
     url = config["server_url"].rstrip("/") + "/api/desktop-fax/jobs"
     if method == "GET":
         url += "?agentId=" + urllib.parse.quote(config["agent_id"])
@@ -170,7 +216,8 @@ def seconds_until_quiet_end(config, now=None):
 def run():
     with open(CONFIG_PATH, encoding="utf-8") as file:
         config = json.load(file)
-    log(f"Fax Mail Agent started: {config['agent_id']} / {config['mode']}")
+    backend = "supabase" if uses_supabase(config) else "server"
+    log(f"Fax Mail Agent started: {config['agent_id']} / {config['mode']} / {backend}")
     # Adaptive polling: every poll is one Vercel function invocation, so poll
     # fast only right after a job and back off while the queue is empty.
     min_wait = max(5, int(config.get("poll_seconds", 5)))
@@ -198,20 +245,19 @@ def run():
             log("Quiet hours ended: resuming")
             sleeping = False
         try:
-            result = request(config)
+            job = fetch_job(config)
             if last_error:
                 log("Server reachable again")
                 last_error = None
-            wait = min_wait if result else min(max_wait, wait * 2)
-            if result:
-                job = result["job"]
+            wait = min_wait if job else min(max_wait, wait * 2)
+            if job:
                 try:
                     sender = send_windows_fax if config["mode"] == "windows_fax" else send_sharp_pcfax
                     sender(job, config)
-                    request(config, "PATCH", {"id": job["id"], "status": "sent"})
+                    report_job(config, job["id"], "sent")
                     log("Submitted", job["id"], job["fax_number"])
                 except Exception as error:
-                    request(config, "PATCH", {"id": job["id"], "status": "failed", "error": str(error)})
+                    report_job(config, job["id"], "failed", str(error))
                     log("Failed", job["id"], error)
         except Exception as error:
             summary = getattr(error, "summary", str(error))
@@ -220,7 +266,7 @@ def run():
                 if summary != last_error:
                     log("Poll error:", error)
                     log(f"Server unavailable; retrying every {disabled_wait // 60} min "
-                        "(check the Vercel project/billing)")
+                        "(check the agent key / Supabase or Vercel project)")
             else:
                 wait = max_wait
                 if summary != last_error:

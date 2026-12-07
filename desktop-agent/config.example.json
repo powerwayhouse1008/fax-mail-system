@@ -1,5 +1,7 @@
 {
   "server_url": "https://your-web-app.example.com",
+  "supabase_url": "https://<project-ref>.supabase.co",
+  "supabase_anon_key": "replace-with-supabase-anon-or-publishable-key",
   "agent_id": "office-pc",
   "agent_key": "replace-with-DESKTOP_FAX_AGENT_KEY",
   "mode": "sharp_pcfax",
