@@ -1,38 +1,41 @@
 import { randomUUID } from "crypto";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { auth } from "../../../../auth";
+import { AUTH_COOKIE_NAME } from "../../../lib/auth";
+import { verifySessionToken } from "../../../lib/server/session";
+import {
+  TEMP_DOCUMENT_FOLDER,
+  deleteFinishedTempDocuments,
+  deletePreviousCards,
+  getCardFolder,
+  getStorageConfig,
+  safeSegment,
+  type StorageConfig,
+} from "../../../lib/server/storage-assets";
 
-const DEFAULT_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || "fax-assets";
-
-const resolveBucketName = () => {
-  const raw = (DEFAULT_BUCKET || "fax-assets").trim().toLowerCase();
-  const normalized = raw.replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  return normalized || "fax-assets";
-};
-
-function getSupabaseConfig() {
-   const rawSupabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-
-   if (!rawSupabaseUrl || !serviceRoleKey) {
-    throw new Error(
-      "Missing Supabase environment variables. Set SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY).",
-    );
+// The account is taken from the session, never from the request, because
+// uploading a card deletes that account's previous one.
+async function getAccount(request: NextRequest) {
+  const session = await auth();
+  const microsoftId = session?.user?.email || session?.user?.name;
+  if (microsoftId) {
+    return { key: `microsoft:${microsoftId.toLowerCase()}`, legacyUsername: null };
   }
- const supabaseUrl = rawSupabaseUrl.trim().replace(/^(["\"])|(["\"])$/g, "").replace(/\/$/, "");
 
-  if (!/^https?:\/\//i.test(supabaseUrl)) {
-    throw new Error("SUPABASE_URL は http:// または https:// で始まる必要があります。");
-  }
-  return {
-    supabaseUrl,
-    serviceRoleKey: serviceRoleKey.trim(),
-  };
+  const legacySession = verifySessionToken(request.cookies.get(AUTH_COOKIE_NAME)?.value);
+  if (!legacySession) return null;
+  return { key: `user:${legacySession.username}`, legacyUsername: legacySession.username };
 }
 
-const safeSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 60) || "unknown";
+export async function POST(request: NextRequest) {
+  const account = await getAccount(request);
+  if (!account) {
+    return NextResponse.json(
+      { error: "ログインの有効期限が切れました。再度ログインしてください。" },
+      { status: 401 },
+    );
+  }
 
-export async function POST(request: Request) {
   let formData: FormData;
 
   try {
@@ -51,11 +54,19 @@ export async function POST(request: Request) {
   const channel = safeSegment(String(formData.get("channel") || "fax"));
   const category = safeSegment(String(formData.get("category") || "misc"));
   const extension = file.name.includes(".") ? file.name.slice(file.name.lastIndexOf(".")) : "";
-  const objectPath = `${scope}/${channel}/${category}/${Date.now()}-${randomUUID()}${extension}`;
+  const cardFolder = getCardFolder(account.key);
+  const folder =
+    category === "cards"
+      ? cardFolder
+      : category === "documents"
+      ? TEMP_DOCUMENT_FOLDER
+      : `${scope}/${channel}/${category}`;
+  const uploadedAt = Date.now();
+  const objectPath = `${folder}/${uploadedAt}-${randomUUID()}${extension}`;
 
-  let config: { supabaseUrl: string; serviceRoleKey: string };
+  let config: StorageConfig;
   try {
-    config = getSupabaseConfig();
+    config = getStorageConfig();
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Supabase 設定エラー" },
@@ -69,7 +80,7 @@ export async function POST(request: Request) {
     "x-upsert": "true",
     "Content-Type": file.type || "application/octet-stream",
   };
- const bucketName = resolveBucketName();
+  const bucketName = config.bucket;
   const uploadUrl = `${config.supabaseUrl}/storage/v1/object/${bucketName}/${objectPath}`;
   const uploadToBucket = () =>
     fetch(uploadUrl, {
@@ -127,6 +138,17 @@ export async function POST(request: Request) {
         );
       }
     }
+
+    // The new file is already stored, so a cleanup failure must not fail the
+    // upload; whatever is left is removed by the next upload.
+    try {
+      if (category === "cards") {
+        await deletePreviousCards(config, cardFolder, uploadedAt, account.legacyUsername);
+      }
+    } catch (cleanupError) {
+      console.error("[storage] Failed to delete old cards", cleanupError);
+    }
+    await deleteFinishedTempDocuments();
 
     const publicUrl = `${config.supabaseUrl}/storage/v1/object/public/${bucketName}/${objectPath}`;
 

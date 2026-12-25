@@ -65,48 +65,52 @@ const isLikelyImageAttachment = (fileName: string, mimeType: string) => {
   return IMAGE_EXTENSION_PATTERN.test(fileName.trim());
 };
 
+const CARD_IMAGE_MAX_SIZE = 1600;
+const CARD_JPEG_QUALITY = 0.9;
+
+// The card is printed at about 740x340px on the fax, so phone photos are
+// scaled down before they are stored.
 const convertImageToJpegFile = async (file: File): Promise<File> => {
   if (typeof window === "undefined" || !file.type.startsWith("image/")) {
     return file;
   }
-  if (file.type === "image/jpeg" || file.type === "image/jpg") {
-    return file;
+  const isJpeg = file.type === "image/jpeg" || file.type === "image/jpg";
+  const objectUrl = URL.createObjectURL(file);
+
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const node = new Image();
+      node.onload = () => resolve(node);
+      node.onerror = () => reject(new Error("load image failed"));
+      node.src = objectUrl;
+    });
+
+    const sourceWidth = image.naturalWidth || image.width;
+    const sourceHeight = image.naturalHeight || image.height;
+    const scale = Math.min(1, CARD_IMAGE_MAX_SIZE / Math.max(sourceWidth, sourceHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) {
+      return file;
+    }
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    const jpegBlob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, "image/jpeg", CARD_JPEG_QUALITY);
+    });
+    if (!jpegBlob || (isJpeg && jpegBlob.size >= file.size)) {
+      return file;
+    }
+
+    const normalizedName = file.name.replace(/\.[^./\\]+$/, "") || "fax-image";
+    return new File([jpegBlob], `${normalizedName}.jpg`, { type: "image/jpeg" });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => reject(new Error("read image failed"));
-    reader.readAsDataURL(file);
-  });
-
-  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const node = new Image();
-    node.onload = () => resolve(node);
-    node.onerror = () => reject(new Error("load image failed"));
-    node.src = dataUrl;
-  });
-
-  const canvas = document.createElement("canvas");
-  canvas.width = image.naturalWidth || image.width;
-  canvas.height = image.naturalHeight || image.height;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    return file;
-  }
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(image, 0, 0);
-
-  const jpegBlob = await new Promise<Blob | null>((resolve) => {
-    canvas.toBlob(resolve, "image/jpeg", 0.98);
-  });
-  if (!jpegBlob) {
-    return file;
-  }
-
-  const normalizedName = file.name.replace(/\.[^./\\]+$/, "") || "fax-image";
-  return new File([jpegBlob], `${normalizedName}.jpg`, { type: "image/jpeg" });
 };
 const channelLabels: Record<string, string> = {
   fax: "FAX一括送信",
@@ -376,6 +380,19 @@ useEffect(() => {
     router.push(`/recipient-list?channel=${channel}`);
   };
 
+  // The previous card no longer exists on the server, so a saved draft must
+  // point to the new one even if the user leaves without saving.
+  const updateSavedCard = (uploadedCard: { name: string; type: string; url: string }) => {
+    const storageKey = `fax-template-draft:${storageScope}:${channel}`;
+    try {
+      const savedDraft = window.localStorage.getItem(storageKey);
+      if (!savedDraft) return;
+      window.localStorage.setItem(storageKey, JSON.stringify({ ...JSON.parse(savedDraft), uploadedCard }));
+    } catch {
+      // The draft is written again when the user saves.
+    }
+  };
+
   const handleBusinessCardChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) {
@@ -391,6 +408,7 @@ useEffect(() => {
       setUploadedCardName(faxReadyFile.name);
       setUploadedCardType(faxReadyFile.type);
      setUploadedCardUrl(uploadedUrl);
+      updateSavedCard({ name: faxReadyFile.name, type: faxReadyFile.type, url: uploadedUrl });
     } catch (error) {
       setSaveMessage(
         `名刺ファイルのアップロードに失敗しました。${error instanceof Error ? ` (${error.message})` : ""}`,

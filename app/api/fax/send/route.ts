@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { PDFDocument, degrees } from "pdf-lib";
 import { readFaxStats, recordFaxResult } from "../../../lib/server/fax-control";
+import { deleteTempDocumentsByUrl } from "../../../lib/server/storage-assets";
 
 const DEFAULT_BASE_URL = "https://sandbox-hea.nexlink2.jp";
 const DEFAULT_FAX_QUALITY = 1;
@@ -1422,6 +1423,9 @@ export async function POST(request: Request) {
           ? error.message
           : "ファイルの読み込み、またはPDF変換に失敗しました。";
       return NextResponse.json({ error: message }, { status: 400 });
+    } finally {
+      // The files are in memory now, and every send uploads them again.
+      await deleteTempDocumentsByUrl(attachments.map((attachment) => attachment.url));
     }
   } else {
     const generatedPdfFile = buildPayloadPdfAttachment(payload, paperSize);

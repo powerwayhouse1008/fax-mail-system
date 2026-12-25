@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseRestRequest } from "../../../lib/server/supabase-rest";
+import { deleteFinishedTempDocuments } from "../../../lib/server/storage-assets";
 import { AUTH_COOKIE_NAME } from "../../../lib/auth";
 import { verifySessionToken } from "../../../lib/server/session";
 import { auth } from "../../../../auth";
@@ -75,6 +76,7 @@ export async function POST(request: NextRequest) {
     method: "POST", headers: { Prefer: "return=representation" },
     body: JSON.stringify(numbers.map((faxNumber) => ({ agent_id: agentId, fax_number: faxNumber, subject: body.subject || null, body_text: body.text || null, ...document }))),
   });
+  await deleteFinishedTempDocuments();
   return NextResponse.json({ total: jobs.length, jobs }, { status: 202 });
 }
 
@@ -100,5 +102,6 @@ export async function PATCH(request: NextRequest) {
   const body = await request.json() as { id?: string; status?: "sent" | "failed"; error?: string };
   if (!body.id || !["sent", "failed"].includes(body.status ?? "")) return NextResponse.json({ error: "Invalid result" }, { status: 400 });
   await supabaseRestRequest(`/desktop_fax_jobs?id=eq.${encodeURIComponent(body.id)}`, { method: "PATCH", body: JSON.stringify({ status: body.status, error: body.error?.slice(0, 2000) || null, completed_at: new Date().toISOString() }) });
+  await deleteFinishedTempDocuments();
   return NextResponse.json({ ok: true });
 }

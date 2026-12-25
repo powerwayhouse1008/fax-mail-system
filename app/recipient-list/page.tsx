@@ -81,6 +81,8 @@ const createShortJapaneseSendError = (value: unknown) => {
   return raw && raw.length <= 90 ? raw : "送信に失敗しました。ファイルと送信先を確認してください。";
 };
 
+class MissingCardError extends Error {}
+
 export default function RecipientListPage({ searchParams }: RecipientListPageProps) {
   const channel = searchParams?.channel ?? "fax";
   const isGmailChannel = channel === "gmail";
@@ -285,14 +287,16 @@ export default function RecipientListPage({ searchParams }: RecipientListPagePro
         img.onerror = () => resolve(null);
         img.src = uploadedCard.url;
       });
-      if (image) {
-        const ratio = Math.min(740 / image.width, 340 / image.height);
-        const drawWidth = image.width * ratio;
-        const drawHeight = image.height * ratio;
-        const x = 350 + (740 - drawWidth) / 2;
-        const y = 770 + (340 - drawHeight) / 2;
-        ctx.drawImage(image, x, y, drawWidth, drawHeight);
+      if (!image) {
+        // Replaced from another device: stop instead of faxing without the card.
+        throw new MissingCardError();
       }
+      const ratio = Math.min(740 / image.width, 340 / image.height);
+      const drawWidth = image.width * ratio;
+      const drawHeight = image.height * ratio;
+      const x = 350 + (740 - drawWidth) / 2;
+      const y = 770 + (340 - drawHeight) / 2;
+      ctx.drawImage(image, x, y, drawWidth, drawHeight);
     }
 
     drawText(`${faxDraftContent.companyName || ""}`, 70, 1260, 36, "700");
@@ -470,10 +474,13 @@ export default function RecipientListPage({ searchParams }: RecipientListPagePro
           ? `PC送信キューへ登録しました: FAX ${faxSuccessCount}件（PCエージェントで処理後に送信されます）${gmailSuccessCount ? ` / Gmail送信 ${gmailSuccessCount}件` : ""}`
           : `${usedApiFallback ? "ホストPCへの登録に失敗したため、APIへ自動切替しました。" : ""}送信完了: 成功 ${totalSuccess}件（FAX ${faxSuccessCount}件, Gmail ${gmailSuccessCount}件）`,
       });
-    } catch {
+    } catch (error) {
       setSendMessage({
         type: "error",
-        text: "通信エラーが発生しました。しばらくしてから再度お試しください。",
+        text:
+          error instanceof MissingCardError
+            ? "名刺画像を読み込めません。テンプレート画面で名刺を再アップロードしてください。"
+            : "通信エラーが発生しました。しばらくしてから再度お試しください。",
       });
     } finally {
       setIsSending(false);
