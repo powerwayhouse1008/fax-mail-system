@@ -1,4 +1,4 @@
-"""Windows desktop fax agent: polls the web app and submits jobs locally."""
+"""Windows desktop fax agent: polls Supabase and submits jobs locally."""
 import base64
 import json
 import os
@@ -28,12 +28,13 @@ def log(*items):
         output.write(line + "\n")
 
 
-def uses_supabase(config):
+def has_supabase_config(config):
     return bool(config.get("supabase_url") and config.get("supabase_anon_key"))
 
 
 def supabase_rpc(config, function, params):
-    """Call a Supabase RPC directly, so polling never touches Vercel."""
+    """Call a Supabase RPC directly. The agent must never poll the web app on
+    Vercel: that once used up the plan and got the deployment disabled."""
     url = config["supabase_url"].rstrip("/") + "/rest/v1/rpc/" + function
     key = config["supabase_anon_key"]
     req = urllib.request.Request(url, data=json.dumps(params).encode(), method="POST", headers={
@@ -51,53 +52,24 @@ def supabase_rpc(config, function, params):
 
 
 def fetch_job(config):
-    if uses_supabase(config):
-        rows = supabase_rpc(config, "desktop_fax_claim_job", {
-            "p_agent_key": config["agent_key"], "p_agent_id": config["agent_id"],
-        })
-        return rows[0] if rows else None
-    result = request(config)
-    return result["job"] if result else None
+    rows = supabase_rpc(config, "desktop_fax_claim_job", {
+        "p_agent_key": config["agent_key"], "p_agent_id": config["agent_id"],
+    })
+    return rows[0] if rows else None
 
 
 def report_job(config, job_id, status, error=None):
-    if uses_supabase(config):
-        supabase_rpc(config, "desktop_fax_complete_job", {
-            "p_agent_key": config["agent_key"], "p_job_id": job_id,
-            "p_status": status, "p_error": error,
-        })
-        return
-    payload = {"id": job_id, "status": status}
-    if error is not None:
-        payload["error"] = error
-    request(config, "PATCH", payload)
-
-
-def request(config, method="GET", payload=None):
-    """Legacy path through the Vercel API (used when Supabase is not configured)."""
-    url = config["server_url"].rstrip("/") + "/api/desktop-fax/jobs"
-    if method == "GET":
-        url += "?agentId=" + urllib.parse.quote(config["agent_id"])
-    data = json.dumps(payload).encode() if payload else None
-    req = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": "Bearer " + config["agent_key"],
-        "Content-Type": "application/json",
+    supabase_rpc(config, "desktop_fax_complete_job", {
+        "p_agent_key": config["agent_key"], "p_job_id": job_id,
+        "p_status": status, "p_error": error,
     })
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            return None if response.status == 204 else json.load(response)
-    except urllib.error.HTTPError as error:
-        if error.code == 204:
-            return None
-        detail = error.read(500).decode("utf-8", "replace").replace("\r", " ").replace("\n", " ")
-        raise ServerError(error.code, detail) from error
 
 
 class ServerError(RuntimeError):
     def __init__(self, code, detail):
         super().__init__(f"Server returned HTTP {code}: {detail}")
         self.code = code
-        # Vercel appends a per-request id (e.g. "kix1::abcde-123..."); drop it
+        # Gateways may append a per-request id (e.g. "kix1::abcde-123..."); drop it
         # so repeated identical failures can be recognised and logged once.
         self.summary = f"HTTP {code}: " + " ".join(
             part for part in detail.split() if "::" not in part
@@ -216,14 +188,16 @@ def seconds_until_quiet_end(config, now=None):
 def run():
     with open(CONFIG_PATH, encoding="utf-8") as file:
         config = json.load(file)
-    backend = "supabase" if uses_supabase(config) else "server"
-    log(f"Fax Mail Agent started: {config['agent_id']} / {config['mode']} / {backend}")
-    # Adaptive polling: every poll is one Vercel function invocation, so poll
-    # fast only right after a job and back off while the queue is empty.
+    if not has_supabase_config(config):
+        log("Stopped: supabase_url and supabase_anon_key are required in", CONFIG_PATH)
+        raise SystemExit(1)
+    log(f"Fax Mail Agent started: {config['agent_id']} / {config['mode']}")
+    # Adaptive polling: poll fast only right after a job and back off while the
+    # queue is empty.
     min_wait = max(5, int(config.get("poll_seconds", 5)))
     max_wait = max(min_wait, int(config.get("max_poll_seconds", 60)))
-    # When the deployment is disabled/unpaid (402) or blocked (403/404), every
-    # retry is wasted, so wait much longer and log the same error only once.
+    # When the project is unavailable (402) or blocked (403/404), every retry is
+    # wasted, so wait much longer and log the same error only once.
     disabled_wait = max(max_wait, int(config.get("disabled_poll_seconds", 900)))
     wait = min_wait
     sleeping = False
@@ -266,7 +240,7 @@ def run():
                 if summary != last_error:
                     log("Poll error:", error)
                     log(f"Server unavailable; retrying every {disabled_wait // 60} min "
-                        "(check the agent key / Supabase or Vercel project)")
+                        "(check the agent key / Supabase project)")
             else:
                 wait = max_wait
                 if summary != last_error:

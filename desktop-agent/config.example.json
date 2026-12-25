@@ -1,5 +1,4 @@
 {
-  "server_url": "https://your-web-app.example.com",
   "supabase_url": "https://<project-ref>.supabase.co",
   "supabase_anon_key": "replace-with-supabase-anon-or-publishable-key",
   "agent_id": "office-pc",

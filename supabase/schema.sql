@@ -124,7 +124,7 @@ create table if not exists public.desktop_fax_agent_keys (
 );
 alter table public.desktop_fax_agent_keys enable row level security;
 
--- Register an agent key (run once in the SQL editor, same value as DESKTOP_FAX_AGENT_KEY):
+-- Register an agent key (run once in the SQL editor, same value as agent_key on the PC):
 --   insert into public.desktop_fax_agent_keys (key_hash, label)
 --   values (encode(digest('<agent-key>', 'sha256'), 'hex'), 'office')
 --   on conflict do nothing;

@@ -81,6 +81,11 @@ const createShortJapaneseSendError = (value: unknown) => {
   return raw && raw.length <= 90 ? raw : "送信に失敗しました。ファイルと送信先を確認してください。";
 };
 
+// Every check runs a Vercel function: 10s at first, then up to 2 minutes apart,
+// for about 25 minutes in total.
+const STATUS_POLL_MAX_ATTEMPTS = 18;
+const getStatusPollDelay = (attempt: number) => Math.min(120_000, 10_000 * 1.5 ** attempt);
+
 class MissingCardError extends Error {}
 
 export default function RecipientListPage({ searchParams }: RecipientListPageProps) {
@@ -413,22 +418,25 @@ export default function RecipientListPage({ searchParams }: RecipientListPagePro
       if (usedFaxMethod === "desktop" && Array.isArray(faxData?.jobs)) {
         const jobIds = faxData.jobs.map((job: { id?: unknown }) => typeof job.id === "string" ? job.id : "").filter(Boolean);
         const pollDesktopStatuses = async (attempt = 0): Promise<void> => {
-          if (attempt >= 120 || jobIds.length === 0) return;
+          if (attempt >= STATUS_POLL_MAX_ATTEMPTS || jobIds.length === 0) return;
           try {
             const statusResponse = await fetch(`/api/desktop-fax/jobs?ids=${encodeURIComponent(jobIds.join(","))}`);
             if (statusResponse.ok) {
               const statusPayload = await statusResponse.json();
               const statusMap: Record<string, "success" | "failed"> = {};
+              let finishedCount = 0;
               for (const job of Array.isArray(statusPayload.jobs) ? statusPayload.jobs : []) {
-                if (job.status === "sent" || job.status === "failed") statusMap[String(job.fax_number)] = job.status === "sent" ? "success" : "failed";
+                if (job.status !== "sent" && job.status !== "failed") continue;
+                finishedCount += 1;
+                statusMap[String(job.fax_number)] = job.status === "sent" ? "success" : "failed";
               }
               updateFaxHistoryStatuses(statusMap);
-              if (Object.keys(statusMap).length >= jobIds.length) return;
+              if (finishedCount >= jobIds.length) return;
             }
           } catch {
             // Retry while the desktop agent is processing the queue.
           }
-          window.setTimeout(() => void pollDesktopStatuses(attempt + 1), 10000);
+          window.setTimeout(() => void pollDesktopStatuses(attempt + 1), getStatusPollDelay(attempt));
         };
         void pollDesktopStatuses();
       }

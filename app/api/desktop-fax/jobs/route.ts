@@ -6,19 +6,15 @@ import { verifySessionToken } from "../../../lib/server/session";
 import { auth } from "../../../../auth";
 import { PDFDocument } from "pdf-lib";
 
-type Job = { id: string; agent_id: string; fax_number: string; subject: string | null; body_text: string | null; document_url: string | null; document_name: string | null; document_base64: string | null; document_mime_type: string | null; status: string };
+type JobStatus = { id: string; fax_number: string; status: string };
 type Attachment = { filename?: unknown; content?: unknown; type?: unknown; mimeType?: unknown };
+// Never return document_base64: it holds the whole PDF.
+const JOB_STATUS_COLUMNS = "id,fax_number,status";
 const MAX_DOCUMENT_BYTES = 12 * 1024 * 1024;
 // Keep raster documents sharp for the local PC-Fax driver. 200 DPI is a
 // practical fax-quality target and avoids downsampling images to a blurry A4
 // canvas. The API fax path is separate and remains unchanged.
 const DESKTOP_IMAGE_DPI = 200;
-
-function authorized(request: NextRequest) {
-  const expected = process.env.DESKTOP_FAX_AGENT_KEY;
-  const actual = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  return Boolean(expected && actual && actual === expected);
-}
 
 async function userAuthorized(request: NextRequest) {
   if (verifySessionToken(request.cookies.get(AUTH_COOKIE_NAME)?.value)) return true;
@@ -72,7 +68,7 @@ export async function POST(request: NextRequest) {
   try { document = await firstDocument(body); }
   catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid fax document" }, { status: 400 }); }
   if (!document.document_base64 && !document.document_url) return NextResponse.json({ error: "FAX document is required." }, { status: 400 });
-  const jobs = await supabaseRestRequest<Job[]>("/desktop_fax_jobs", {
+  const jobs = await supabaseRestRequest<JobStatus[]>(`/desktop_fax_jobs?select=${JOB_STATUS_COLUMNS}`, {
     method: "POST", headers: { Prefer: "return=representation" },
     body: JSON.stringify(numbers.map((faxNumber) => ({ agent_id: agentId, fax_number: faxNumber, subject: body.subject || null, body_text: body.text || null, ...document }))),
   });
@@ -80,28 +76,17 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({ total: jobs.length, jobs }, { status: 202 });
 }
 
+// Only for the web app. The desktop agent claims and completes its jobs through
+// Supabase RPCs, so that its polling never runs a Vercel function.
 export async function GET(request: NextRequest) {
-  if (!authorized(request) && !(await userAuthorized(request))) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const agentId = request.nextUrl.searchParams.get("agentId")?.trim();
+  if (!(await userAuthorized(request))) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const ids = request.nextUrl.searchParams.get("ids")?.split(",").map((value) => value.trim()).filter(Boolean) ?? [];
-  if (!agentId && ids.length) {
-    const jobs = await supabaseRestRequest<Job[]>(`/desktop_fax_jobs?id=in.(${ids.map(encodeURIComponent).join(",")})&order=created_at.asc`);
-    return NextResponse.json({ jobs });
+  if (!ids.length) return NextResponse.json({ error: "ids is required" }, { status: 400 });
+  const rows = await supabaseRestRequest<(JobStatus & { document_url: string | null })[]>(
+    `/desktop_fax_jobs?select=${JOB_STATUS_COLUMNS},document_url&id=in.(${ids.map(encodeURIComponent).join(",")})&order=created_at.asc`,
+  );
+  if (rows.some((row) => row.document_url && (row.status === "sent" || row.status === "failed"))) {
+    await deleteFinishedTempDocuments();
   }
-  if (!agentId) return NextResponse.json({ error: "agentId is required" }, { status: 400 });
-  const jobs = await supabaseRestRequest<Job[]>(`/desktop_fax_jobs?agent_id=eq.${encodeURIComponent(agentId)}&status=eq.pending&order=created_at.asc&limit=1`);
-  if (!jobs[0]) return new NextResponse(null, { status: 204 });
-  const claimed = await supabaseRestRequest<Job[]>(`/desktop_fax_jobs?id=eq.${encodeURIComponent(jobs[0].id)}&status=eq.pending`, {
-    method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "processing", claimed_at: new Date().toISOString() }),
-  });
-  return claimed[0] ? NextResponse.json({ job: claimed[0] }) : new NextResponse(null, { status: 204 });
-}
-
-export async function PATCH(request: NextRequest) {
-  if (!authorized(request)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const body = await request.json() as { id?: string; status?: "sent" | "failed"; error?: string };
-  if (!body.id || !["sent", "failed"].includes(body.status ?? "")) return NextResponse.json({ error: "Invalid result" }, { status: 400 });
-  await supabaseRestRequest(`/desktop_fax_jobs?id=eq.${encodeURIComponent(body.id)}`, { method: "PATCH", body: JSON.stringify({ status: body.status, error: body.error?.slice(0, 2000) || null, completed_at: new Date().toISOString() }) });
-  await deleteFinishedTempDocuments();
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ jobs: rows.map(({ id, fax_number, status }) => ({ id, fax_number, status })) });
 }

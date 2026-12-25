@@ -1,18 +1,14 @@
 ﻿param(
-  [string]$ServerUrl = "",
   [Parameter(Mandatory = $true)][string]$AgentKey,
-  [string]$SupabaseUrl = "",
-  [string]$SupabaseAnonKey = "",
+  [Parameter(Mandatory = $true)][string]$SupabaseUrl,
+  [Parameter(Mandatory = $true)][string]$SupabaseAnonKey,
   [string]$AgentId = "office-pc",
   [ValidateSet("sharp_pcfax", "windows_fax")][string]$Mode = "sharp_pcfax",
   [string]$PrinterName = "SHARP MX-2661 FAX"
 )
 
 $ErrorActionPreference = "Stop"
-if ($SupabaseUrl -or $SupabaseAnonKey) {
-  if (-not ($SupabaseUrl -and $SupabaseAnonKey)) { throw "Pass both SupabaseUrl and SupabaseAnonKey." }
-  if (-not $SupabaseUrl.StartsWith("https://")) { throw "SupabaseUrl must use HTTPS." }
-} elseif (-not $ServerUrl.StartsWith("https://")) { throw "Pass SupabaseUrl/SupabaseAnonKey, or an HTTPS ServerUrl." }
+if (-not $SupabaseUrl.StartsWith("https://")) { throw "SupabaseUrl must use HTTPS." }
 $sourceDir = Join-Path $PSScriptRoot "dist\FaxMailAgent"
 if (-not (Test-Path -LiteralPath (Join-Path $sourceDir "FaxMailAgent.exe"))) { throw "Run build.bat first (dist\FaxMailAgent\FaxMailAgent.exe)." }
 
@@ -35,7 +31,6 @@ $pdfViewer = $sumatraCandidates | Where-Object { Test-Path -LiteralPath $_ } | S
 if ($Mode -eq "sharp_pcfax" -and -not $pdfViewer) { throw "SumatraPDF.exe was not found." }
 
 $config = [ordered]@{
-  server_url = $ServerUrl.TrimEnd("/")
   supabase_url = $SupabaseUrl.TrimEnd("/")
   supabase_anon_key = $SupabaseAnonKey
   agent_id = $AgentId
